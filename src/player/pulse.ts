@@ -1,0 +1,54 @@
+import * as THREE from 'three';
+import { Crowd } from '../ai/crowd';
+import { raySolidDistance, type Solid } from '../engine/math';
+import { Player } from './controller';
+import type { Vehicle } from '../vehicles/vehicle';
+
+interface Effect { object: THREE.Object3D; life: number; max: number; velocity?: THREE.Vector3 }
+export class PulseSystem {
+  private effects: Effect[] = [];
+  private lineGeometry = new THREE.CylinderGeometry(.018, .035, 1, 6);
+  private sparkGeometry = new THREE.SphereGeometry(.045, 5, 4);
+  private glow = new THREE.MeshBasicMaterial({ color: 0x7ff5ff, transparent: true, opacity: .9 });
+  private spark = new THREE.MeshBasicMaterial({ color: 0xffcf78 });
+  constructor(private scene: THREE.Scene) {}
+  fire(view: { position: THREE.Vector3; look: THREE.Vector3 }, player: Player, crowd: Crowd, solids: Solid[], car?: Vehicle) {
+    if (player.fireCooldown > 0 || player.reloading > 0 || player.ammo <= 0) return false;
+    player.ammo--; player.fireCooldown = .25;
+    const ray = new THREE.Ray(view.position, view.look.clone().sub(view.position).normalize());
+    const worldDistance = raySolidDistance(ray.origin, ray.direction, solids, 65);
+    const target = crowd.raycast(ray.origin, ray.direction, worldDistance, car);
+    const distance = target?.distance ?? worldDistance;
+    const end = ray.at(distance, new THREE.Vector3());
+    const start = player.position.clone().add(new THREE.Vector3(0, 1.34, 0));
+    if (car) start.copy(car.position).add(new THREE.Vector3(0, 1.3, 0));
+    const delta = end.clone().sub(start), length = delta.length();
+    const line = new THREE.Mesh(this.lineGeometry, this.glow);
+    line.position.copy(start).addScaledVector(delta, .5);
+    line.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
+    line.scale.y = length; this.scene.add(line);
+    this.effects.push({ object: line, life: .095, max: .095 });
+    if (distance < 64) {
+      for (let i = 0; i < 7; i++) {
+        const s = new THREE.Mesh(this.sparkGeometry, this.spark);
+        s.position.copy(end); this.scene.add(s);
+        this.effects.push({ object: s, life: .35, max: .35,
+          velocity: new THREE.Vector3((Math.random() - .5) * 5, Math.random() * 4, (Math.random() - .5) * 5) });
+      }
+    }
+    if (target) { target.apply(); player.lastHit = .25; }
+    const nearby = crowd.startle(player.position);
+    crowd.crime(nearby ? 5 : 1.5, player.position);
+    return true;
+  }
+  update(dt: number) {
+    for (let i = this.effects.length - 1; i >= 0; i--) {
+      const e = this.effects[i]; e.life -= dt;
+      if (e.life <= 0) { this.scene.remove(e.object); this.effects.splice(i, 1); continue; }
+      if (e.velocity) {
+        e.object.position.addScaledVector(e.velocity, dt); e.velocity.y -= dt * 9;
+        e.object.scale.setScalar(e.life / e.max);
+      }
+    }
+  }
+}
