@@ -34,8 +34,16 @@ export class StoryProps {
     const photo=new THREE.Mesh(new THREE.PlaneGeometry(1.52,.94),new THREE.MeshStandardMaterial({map,roughness:.7}));
     photo.position.copy(frame.position); photo.position.z+=.056; scene.add(photo);
   }
-  update(time:number, ledgerVisible:boolean) {
-    this.ledger.visible=ledgerVisible;
-    for (const c of this.contacts) c.model.animate(time*.5+c.phase,0);
+  update(time: number, ledgerVisible: boolean, playerPos?: THREE.Vector3, dt = 1 / 60) {
+    this.ledger.visible = ledgerVisible;
+    if (ledgerVisible) this.ledger.rotation.y = .15 + Math.sin(time * 1.4) * .08;
+    for (const c of this.contacts) {
+      const dist = playerPos ? c.base.distanceTo(playerPos) : 99;
+      c.model.animate(time * .6 + c.phase, 0, false, false, {
+        dt, time: time + c.phase,
+        wave: dist < 9 && dist > 3.5 ? 1 : 0,
+        talk: dist <= 3.5 ? 1 : 0,
+      });
+    }
   }
 }

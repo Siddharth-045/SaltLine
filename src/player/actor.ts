@@ -5,6 +5,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 const sphere = new THREE.SphereGeometry(.5, 12, 9);
 const taper = new THREE.CylinderGeometry(.5, .38, 1, 10);
 const cap = new THREE.SphereGeometry(.5, 12, 7, 0, Math.PI * 2, 0, Math.PI * .54);
+const emitterBodyGeo = new THREE.BoxGeometry(.09, .11, .34);
+const emitterRingGeo = new THREE.TorusGeometry(.055, .012, 6, 14);
 const materials = new Map<number, THREE.MeshStandardMaterial>();
 function material(color: number) {
   if (!materials.has(color)) materials.set(color, new THREE.MeshStandardMaterial({ color, roughness: .8 }));
@@ -36,6 +38,27 @@ function combine(group: THREE.Group) {
     const mesh = new THREE.Mesh(merged, mat); mesh.castShadow = true; group.add(mesh);
   }
 }
+
+export interface ActorPose {
+  dt?: number;
+  time?: number;
+  sprint?: boolean;
+  airborne?: boolean;
+  vertical?: number;
+  land?: number;
+  recoil?: number;
+  reload?: number;
+  interact?: number;
+  rest?: number;
+  hurt?: number;
+  talk?: number;
+  wave?: number;
+  bank?: number;
+  pulseColor?: number;
+}
+
+const damp = THREE.MathUtils.damp;
+
 export class ActorModel {
   readonly age = 21;
   group = new THREE.Group();
@@ -45,6 +68,9 @@ export class ActorModel {
   private elbows: THREE.Group[] = [];
   private torso = new THREE.Group();
   private head = new THREE.Group();
+  private emitter = new THREE.Group();
+  private emitterMat?: THREE.MeshStandardMaterial;
+  private initialized = false;
   constructor(jacket = 0x167e87, accent = 0xf1ae62, skin = 0xb77958) {
     const hero = jacket === 0x167e87;
     const hair = [0x241e20, 0x423029, 0x272529, 0x684635][(jacket + skin) % 4];
@@ -111,20 +137,208 @@ export class ActorModel {
       oval(elbow, [.11, .18, .12], [0, -.285, 0], skin);
     }
     combine(g);
-  }
-  animate(phase: number, movement: number, aiming = false, crouch = false) {
-    const swing = Math.sin(phase) * .65 * movement;
-    for (let i = 0; i < 2; i++) {
-      const stride = i ? -swing : swing;
-      this.legs[i].position.y = crouch ? .77 : .91;
-      this.legs[i].rotation.x = stride + (crouch ? .58 : 0);
-      this.knees[i].rotation.x = (crouch ? -1.16 : -Math.max(0, -stride) * .55);
-      this.arms[i].rotation.x = aiming ? 1.22 : -stride * .8;
-      this.arms[i].rotation.z = i ? -.08 : .08;
-      this.elbows[i].rotation.x = aiming ? .22 : .16;
+    if (hero) {
+      // Attach compact sci-fi pulse emitter to the right hand after combining static meshes.
+      this.emitterMat = new THREE.MeshStandardMaterial({ color: 0x6cf2e8, emissive: 0x3ed9cf, emissiveIntensity: 2.2, roughness: .25 });
+      const body = new THREE.Mesh(emitterBodyGeo, material(0x263845));
+      body.position.set(0, -.32, -.12);
+      const ring = new THREE.Mesh(emitterRingGeo, this.emitterMat);
+      ring.position.set(0, -.32, -.29);
+      this.emitter.add(body, ring);
+      this.emitter.visible = false;
+      this.elbows[1].add(this.emitter);
     }
-    this.torso.position.y = crouch ? .77 : .91;
-    this.torso.rotation.z = crouch ? .1 : 0;
-    this.head.rotation.y = Math.sin(phase * .23) * .025 * movement;
+  }
+  getEmitterWorldPosition(target: THREE.Vector3) {
+    if (!this.emitter.visible) return undefined;
+    return this.emitter.getWorldPosition(target);
+  }
+  animate(phase: number, movement: number, aiming = false, crouch = false, pose?: ActorPose) {
+    const dt = Math.min(.1, pose?.dt ?? (1 / 60));
+    const t = pose?.time ?? phase;
+    const sprint = !!pose?.sprint;
+    const airborne = !!pose?.airborne;
+    const vertical = pose?.vertical ?? 0;
+    const land = pose?.land ?? 0;
+    const recoil = pose?.recoil ?? 0;
+    const reload = pose?.reload ?? 0;
+    const interact = pose?.interact ?? 0;
+    const rest = pose?.rest ?? 0;
+    const hurt = pose?.hurt ?? 0;
+    const talk = pose?.talk ?? 0;
+    const wave = pose?.wave ?? 0;
+    const bank = pose?.bank ?? 0;
+
+    // Show & tint the hand pulse emitter during combat/reload actions.
+    if (this.emitterMat) {
+      this.emitter.visible = aiming || recoil > .02 || reload > .02;
+      if (pose?.pulseColor !== undefined) {
+        this.emitterMat.color.setHex(pose.pulseColor);
+        this.emitterMat.emissive.setHex(pose.pulseColor);
+      }
+      this.emitterMat.emissiveIntensity = 1.6 + recoil * 5.0;
+    }
+
+    const moveAmt = Math.min(1.25, Math.max(0, movement));
+    const swing = Math.sin(phase) * (sprint ? .95 : .66) * moveAmt;
+    const bob = airborne ? 0 : Math.abs(Math.sin(phase)) * (sprint ? .068 : .034) * Math.min(1, moveAmt);
+    const breath = Math.sin(t * 2.1) * .014;
+    const landDip = Math.sin(land * Math.PI) * .16;
+    const baseHipY = (crouch ? .75 : .91) + bob - landDip - rest * .12;
+
+    let torsoRx = 0, torsoRy = 0, torsoRz = 0;
+    let headRx = 0, headRy = 0, headRz = 0;
+
+    if (airborne) {
+      torsoRx = vertical > 0 ? .18 : -.12;
+      headRx = vertical > 0 ? -.12 : .1;
+    } else if (sprint) {
+      torsoRx = .24;
+      torsoRy = -Math.sin(phase) * .11;
+      torsoRz = -bank * .18;
+      headRx = -.14;
+    } else if (moveAmt > .08) {
+      torsoRx = .06 * moveAmt;
+      torsoRy = -Math.sin(phase) * .07 * moveAmt;
+      torsoRz = Math.sin(phase) * .025 * moveAmt - bank * .08;
+      headRy = Math.sin(phase) * .04 * moveAmt;
+    } else {
+      // Subtle living idle sway.
+      torsoRx = breath * .6;
+      torsoRz = Math.sin(t * .9) * .016;
+      headRy = Math.sin(t * .55) * .09;
+      headRx = Math.sin(t * 1.1) * .025;
+    }
+
+    if (crouch) { torsoRx += .28; torsoRz += .06; headRx -= .18; }
+    if (aiming) { torsoRy += .16; torsoRx += .05; headRy -= .16; headRz += .04; }
+    if (recoil > .01) { torsoRx -= recoil * .22; headRx -= recoil * .12; }
+    if (reload > .01) {
+      const rArc = Math.sin(reload * Math.PI);
+      torsoRx += rArc * .14; torsoRy += rArc * .12; headRx += rArc * .26; headRy -= rArc * .1;
+    }
+    if (interact > .01) {
+      const iArc = Math.sin(interact * Math.PI);
+      torsoRx += iArc * .22; headRx += iArc * .16;
+    }
+    if (rest > .01) {
+      const rArc = Math.sin(rest * Math.PI);
+      torsoRx -= rArc * .18; headRx -= rArc * .16;
+    }
+    if (hurt > .01) {
+      torsoRx -= hurt * .36; torsoRz += Math.sin(hurt * 14) * hurt * .16; headRx -= hurt * .25;
+    }
+    if (talk > .01) {
+      torsoRy += Math.sin(t * 2.4) * .07 * talk;
+      headRx += Math.sin(t * 3.8) * .08 * talk;
+      headRy += Math.cos(t * 1.9) * .12 * talk;
+    }
+
+    const blend = this.initialized ? 14 : 999;
+    this.initialized = true;
+
+    this.torso.position.y = damp(this.torso.position.y, baseHipY + breath * .5, blend, dt);
+    this.torso.rotation.x = damp(this.torso.rotation.x, torsoRx, blend, dt);
+    this.torso.rotation.y = damp(this.torso.rotation.y, torsoRy, blend, dt);
+    this.torso.rotation.z = damp(this.torso.rotation.z, torsoRz, blend, dt);
+    this.head.rotation.x = damp(this.head.rotation.x, headRx, blend, dt);
+    this.head.rotation.y = damp(this.head.rotation.y, headRy, blend, dt);
+    this.head.rotation.z = damp(this.head.rotation.z, headRz, blend, dt);
+
+    for (let i = 0; i < 2; i++) {
+      const isRight = i === 1;
+      const side = isRight ? 1 : -1;
+      let legX = i ? -swing : swing;
+      let kneeX = -Math.max(0, -legX) * (sprint ? .95 : .58);
+      let hipY = crouch ? .75 : .91;
+
+      if (airborne) {
+        if (vertical > 0) {
+          legX = isRight ? .52 : -.24;
+          kneeX = isRight ? -.92 : -.46;
+        } else {
+          legX = isRight ? -.14 : .18;
+          kneeX = isRight ? -.32 : -.48;
+        }
+      } else if (crouch) {
+        legX = legX * .4 + .6;
+        kneeX = -1.16 - landDip * 1.5;
+      } else if (land > .02) {
+        const sq = Math.sin(land * Math.PI);
+        legX += sq * .35;
+        kneeX -= sq * .72;
+        hipY -= sq * .14;
+      }
+
+      this.legs[i].position.y = damp(this.legs[i].position.y, hipY, blend, dt);
+      this.legs[i].rotation.x = damp(this.legs[i].rotation.x, legX, blend, dt);
+      this.knees[i].rotation.x = damp(this.knees[i].rotation.x, kneeX, blend, dt);
+
+      let armX = -legX * (sprint ? .95 : .72) + Math.sin(t * 2.1 + i * Math.PI) * .025;
+      let armZ = side * (.08 + (moveAmt < .08 ? .02 : 0));
+      let elbowX = sprint ? .88 : .18 + Math.max(0, armX) * .35;
+
+      if (airborne) {
+        armX = vertical > 0 ? .65 + side * .12 : -.25;
+        armZ = side * (vertical > 0 ? .26 : .48);
+        elbowX = vertical > 0 ? .45 : .3;
+      } else if (land > .02) {
+        armZ = side * (.22 + Math.sin(land * Math.PI) * .25);
+      }
+
+      if (aiming) {
+        armX = isRight ? 1.42 : 1.18;
+        armZ = isRight ? .02 : -.26;
+        elbowX = isRight ? .12 : .55;
+      }
+      if (recoil > .01 && isRight) {
+        armX += recoil * .32;
+        elbowX += recoil * .35;
+      }
+      if (reload > .01) {
+        const rArc = Math.sin(reload * Math.PI);
+        const snap = reload > .45 && reload < .7 ? Math.sin(((reload - .45) / .25) * Math.PI) : 0;
+        if (isRight) {
+          armX = .95 + rArc * .1;
+          armZ = -.08;
+          elbowX = .65 - snap * .18;
+        } else {
+          armX = .65 + rArc * .52;
+          armZ = -.28 - snap * .18;
+          elbowX = .85 + rArc * .32;
+        }
+      }
+      if (interact > .01 && isRight) {
+        const iArc = Math.sin(interact * Math.PI);
+        armX = iArc * 1.18;
+        elbowX = .25 + Math.sin(interact * Math.PI * 3) * .12 * iArc;
+        armZ = -.08 * iArc;
+      }
+      if (rest > .01) {
+        const rArc = Math.sin(rest * Math.PI);
+        armX = rArc * 2.15;
+        armZ = side * (.15 + rArc * .28);
+        elbowX = .4 * rArc;
+      }
+      if (hurt > .01) {
+        armX -= hurt * .75;
+        armZ = side * (.24 + hurt * .45);
+        elbowX = .65 * hurt;
+      }
+      if (talk > .01) {
+        armX = (isRight ? .58 : .42) * talk + Math.sin(t * 4.2 + i * 2) * .24 * talk;
+        armZ = side * (.14 + Math.cos(t * 2.6 + i) * .08 * talk);
+        elbowX = .88 * talk + Math.sin(t * 4.2) * .18 * talk;
+      }
+      if (wave > .01 && isRight) {
+        armX = 2.1 * wave;
+        armZ = (.35 + Math.sin(t * 9.5) * .32) * wave;
+        elbowX = .45 * wave;
+      }
+
+      this.arms[i].rotation.x = damp(this.arms[i].rotation.x, armX, blend, dt);
+      this.arms[i].rotation.z = damp(this.arms[i].rotation.z, armZ, blend, dt);
+      this.elbows[i].rotation.x = damp(this.elbows[i].rotation.x, elbowX, blend, dt);
+    }
   }
 }

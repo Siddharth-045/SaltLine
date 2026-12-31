@@ -102,6 +102,7 @@ export class Vehicle {
     });
   }
   align(yaw: number, dt: number) { this.yaw += angleDelta(this.yaw, yaw) * Math.min(1, dt * 3); }
+  suspensionBounce(side = 1) { this.rollRate += side * .55; this.pitchRate += .32; }
   takeWorldImpact() { const event = this.worldImpact; this.worldImpact = undefined; return event; }
   damage(amount: number) { this.health = Math.max(0, this.health - amount); }
   dispose(scene: THREE.Scene) { scene.remove(this.group); }

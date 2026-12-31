@@ -113,9 +113,13 @@ export class Pedestrians {
       if (w.position.distanceToSquared(old) < dt * dt * .1 && w.flee > 0) {
         const x = w.escape.x; w.escape.x = -w.escape.z; w.escape.z = x;
       }
-      w.phase += dt * (w.flee > 0 ? 11 : 6);
+      w.phase += dt * (w.flee > 0 ? 11.5 : 6.2);
       w.model.group.position.copy(w.position); w.model.group.rotation.y = -w.yaw;
-      if (w.model.group.visible) w.model.animate(w.phase, w.flee > 0 ? 1 : .65);
+      if (w.model.group.visible) {
+        w.model.animate(w.phase, w.flee > 0 ? 1.15 : .68, false, false, {
+          dt, time: w.phase, sprint: w.flee > 0,
+        });
+      }
     }
     this.distant.update(this.walkers);
   }

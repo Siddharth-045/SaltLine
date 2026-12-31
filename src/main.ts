@@ -206,18 +206,19 @@ window.addEventListener('resize', () => {
 
 function enterOrExit() {
   if (!input.consume('KeyE')) return;
-  if (!car && !boat && caches.next && caches.next.distanceTo(player.position)<2.4) {
+  if (!car && !boat && caches.next && caches.next.distanceTo(player.position) < 2.4) {
+    player.triggerInteract();
     missionResult(caches.interact(player.position)); return;
   }
   if (!car && !boat && city.interiors.nearHomeBed(player.position)) {
-    player.health = 100; synth.cue('enter'); hud.notify('Rested at Harbor Residence.'); return;
+    player.health = 100; player.triggerRest(); synth.cue('enter'); hud.notify('Rested at Harbor Residence.'); return;
   }
   if (boat) {
     const landing = coast.landing(boat.position);
     if (!landing) { hud.notify('Move closer to a beach or pier to land.'); return; }
     player.position.copy(landing); player.yaw = player.cameraYaw = boat.yaw;
     boat.occupied = false; boat.speed = 0; boat = undefined;
-    player.model.group.visible = true; player.syncModel(); synth.cue('enter');
+    player.model.group.visible = true; player.triggerInteract(); player.syncModel(); synth.cue('enter');
   } else if (car) {
     const r = right(car.yaw);
     let exit: THREE.Vector3 | undefined;
@@ -228,8 +229,9 @@ function enterOrExit() {
     if (!exit) return;
     player.position.copy(exit); player.position.y = 0; player.yaw = car.yaw;
     player.cameraYaw = car.yaw; car.occupied = false;
+    car.suspensionBounce(-1);
     car.velocity.set(0, 0, 0); car.speed = 0; car.sync(0); car = undefined;
-    player.model.group.visible = true; player.syncModel(); synth.cue('enter');
+    player.model.group.visible = true; player.triggerInteract(); player.syncModel(); synth.cue('enter');
   } else {
     let nearest: Vehicle | undefined, distance = 4.2;
     for (const v of crowd.vehicles) {
@@ -244,6 +246,7 @@ function enterOrExit() {
       synth.cue('enter'); return;
     }
     car = nearest; const occupied = crowd.claim(car); player.model.group.visible = false;
+    car.suspensionBounce(1);
     player.cameraYaw = car.yaw; player.pitch = -.08; cameraFree = 0;
     crowd.crime(occupied ? 12 : 4, car.position); synth.cue('enter');
   }
@@ -304,10 +307,11 @@ function simulate(dt: number) {
     const impact = crowd.footImpact(player.position);
     if (impact > 0 && hurtCooldown <= 0) {
       player.health = Math.max(0, player.health - impact * 1.5); hurtCooldown = 1.2;
+      player.triggerHurt();
     }
-    if (before.distanceToSquared(player.position) > 0) player.syncModel();
+    if (before.distanceToSquared(player.position) > 0) player.syncModel(0, false, dt);
   }
-  boats.update(dt); coast.update(dt); storyProps.update(time,caches.count===0 && caches.stage===0);
+  boats.update(dt); coast.update(dt); storyProps.update(time, caches.count === 0 && caches.stage === 0, player.position, dt);
   for (const event of crowd.takeImpacts()) {
     const distance = event.position.distanceTo(player.position);
     if (distance > 22) continue;
@@ -316,7 +320,7 @@ function simulate(dt: number) {
   }
   impacts.update(dt);
   missionResult(caches.update(dt, time, player.position, !car && !boat));
-  city.interiors.update(player.position);
+  city.interiors.update(player.position, dt, time);
   const surrenderable = !boat && (!car || Math.abs(car.speed)<1) && crowd.heat>0 &&
     crowd.pursuit.units.some(u=>u.car.position.distanceTo(player.position)<4.5 && crowd.heatSystem.canSee(u.car.position,player.position));
   arrestTimer=surrenderable ? arrestTimer+dt : 0;
