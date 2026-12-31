@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { forward, seeded, type Solid } from '../engine/math';
+import { moveBody, seeded, type Solid } from '../engine/math';
+import { personContact, solveCarContact, displaceCar } from '../vehicles/contact';
 import { RoadGraph } from '../world/roadGraph';
 import { Vehicle } from '../vehicles/vehicle';
 import { Fleet } from './fleet';
@@ -9,19 +10,7 @@ import { Pursuit } from './pursuit';
 import { Pedestrians } from './pedestrians';
 
 export interface HitTarget { distance: number; apply: () => void }
-export interface ImpactEvent { position: THREE.Vector3; strength: number }
-
-// Distance between the centerlines of two short vehicle capsules.
-function separation(a: Vehicle, b: Vehicle) {
-  const af = forward(a.yaw), bf = forward(b.yaw);
-  let best = Infinity;
-  for (const x of [-1.25, 0, 1.25]) for (const z of [-1.25, 0, 1.25]) {
-    const p = a.position.clone().addScaledVector(af, x);
-    const q = b.position.clone().addScaledVector(bf, z);
-    best = Math.min(best, p.distanceTo(q));
-  }
-  return best;
-}
+export interface ImpactEvent { position: THREE.Vector3; strength: number; normal?: THREE.Vector3; kind: 'metal' | 'body' }
 
 export class Crowd {
   readonly graph = new RoadGraph();
@@ -33,8 +22,8 @@ export class Crowd {
   private claimed: Vehicle[] = [];
   private fleet: Fleet;
   private events: ImpactEvent[] = [];
-  private impactDelay = 0;
-  private npcImpactDelay = 0;
+  private contactTimes = new WeakMap<Vehicle, WeakMap<Vehicle, number>>();
+  private footEffectTimes = new WeakMap<Vehicle, number>();
   private time = 0;
   constructor(scene: THREE.Scene, private solids: Solid[]) {
     const random = seeded(8891);
@@ -57,13 +46,14 @@ export class Crowd {
   get aiCount() { return this.traffic.agents.length + this.pursuit.units.length + this.pedestrians.activeCount; }
   crime(amount: number, position: THREE.Vector3) { this.heatSystem.offense(amount, position); }
   startle(position: THREE.Vector3) { return this.pedestrians.startle(position); }
-  private impact(position: THREE.Vector3, strength: number) {
-    if (this.events.length < 8) this.events.push({ position: position.clone(), strength });
+  private impact(position: THREE.Vector3, strength: number, kind: 'metal' | 'body' = 'metal', normal?: THREE.Vector3) {
+    if (this.events.length < 8) this.events.push({ position: position.clone(), strength, kind, normal: normal?.clone() });
   }
   takeImpacts() { const events = this.events; this.events = []; return events; }
   claim(car: Vehicle) {
     const occupied = this.traffic.claim(car) || this.pursuit.claim(car);
     if (occupied) {
+      car.aiDriver = false;
       if (this.claimed.length >= 4) {
         const old = this.claimed.find(c => !c.occupied);
         if (old) { this.claimed.splice(this.claimed.indexOf(old), 1); this.fleet.release(old); }
@@ -73,68 +63,52 @@ export class Crowd {
     car.occupied = true;
     return occupied;
   }
-  // The driving controller retains ownership of player physics.
-  resolvePlayerCollision(car: Vehicle) {
-    if (this.impactDelay > 0) return 0;
-    for (const other of this.vehicles) {
-      if (other === car || separation(car, other) > 1.75) continue;
-      const relative = car.velocity.clone().sub(other.velocity).length();
-      if (relative < 2) continue;
-      const normal = car.position.clone().sub(other.position); normal.y = 0;
-      if (normal.lengthSq() < .01) normal.copy(forward(car.yaw)).negate();
-      normal.normalize();
-      car.velocity.addScaledVector(normal, relative * .45);
-      car.damage(relative * .65); other.damage(relative * .4);
-      const shove = normal.clone().multiplyScalar(-relative * .55);
-      this.traffic.impact(other, shove, 0);
-      this.pursuit.impact(other, shove, 0);
-      // Parked vehicles can be pushed without changing the driving controller.
-      if (this.parked.includes(other) || this.claimed.includes(other)) other.velocity.copy(shove);
-      this.impactDelay = .65;
-      this.crime(8, car.position); this.startle(car.position); this.impact(other.position, relative);
-      return relative;
-    }
-    return 0;
+  private notifyDriveImpulse(car: Vehicle, change: THREE.Vector3) {
+    this.traffic.impact(car, change, 0); this.pursuit.impact(car, change, 0);
   }
+  private carCollisions(player: THREE.Vector3, playerCar?: Vehicle) {
+    const cars = this.vehicles;
+    for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) {
+      const a = cars[i], b = cars[j];
+      if (a.position.distanceToSquared(b.position) > 26) continue;
+      const av = a.velocity.clone(), bv = b.velocity.clone();
+      const speed = solveCarContact(a, b, this.solids);
+      if (speed <= 0) continue;
+      if (a !== playerCar) this.notifyDriveImpulse(a, a.velocity.clone().sub(av));
+      if (b !== playerCar) this.notifyDriveImpulse(b, b.velocity.clone().sub(bv));
+      let times = this.contactTimes.get(a);
+      if (!times) { times = new WeakMap(); this.contactTimes.set(a, times); }
+      if (speed < 2 || this.time < (times.get(b) ?? 0)) continue;
+      times.set(b, this.time + .65);
+      a.damage(speed * .45); b.damage(speed * .45);
+      const p = a.position.clone().lerp(b.position, .5);
+      this.startle(p);
+      if (a === playerCar || b === playerCar) this.crime(8, p);
+      p.y += .65;
+      if (p.distanceTo(player) < 18) this.impact(p, speed, 'metal', a.position.clone().sub(b.position).normalize());
+    }
+  }
+  // The player is a capsule while on foot. Resolve even slow contacts to prevent overlap.
   footImpact(player: THREE.Vector3) {
-    for (const v of this.vehicles) {
-      if (Math.abs(v.speed) < 2) continue;
-      const f = forward(v.yaw);
-      for (const offset of [-1.25, 0, 1.25]) {
-        if (v.position.clone().addScaledVector(f, offset).distanceTo(player) < 1.05) {
-          this.impact(player, Math.abs(v.speed)); return Math.abs(v.speed);
+    let strength = 0;
+    for (const car of this.vehicles) {
+      const c = personContact(car, player); if (!c) continue;
+      const before = player.clone(), push = c.normal.clone().multiplyScalar(c.depth + .015);
+      moveBody(player, push.x, push.z, .34, 1.8, this.solids);
+      if (player.distanceTo(before) < c.depth * .5) displaceCar(car, push.clone().negate(), this.solids);
+      const speed = Math.max(0, car.velocity.dot(c.normal));
+      if (speed > 2) {
+        strength = Math.max(strength, speed);
+        if (this.time >= (this.footEffectTimes.get(car) ?? 0)) {
+          this.impact(player, speed, 'body', c.normal); this.footEffectTimes.set(car, this.time + .7);
         }
       }
     }
-    return 0;
-  }
-  private npcCollisions(player: THREE.Vector3, playerCar?: Vehicle) {
-    const cars = this.vehicles.filter(c => c !== playerCar);
-    for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) {
-      const a = cars[i], b = cars[j];
-      if (a.position.distanceToSquared(b.position) > 30 || separation(a, b) > 1.7) continue;
-      const relative = a.velocity.clone().sub(b.velocity).length();
-      if (relative < 2) continue;
-      const normal = a.position.clone().sub(b.position); normal.y = 0;
-      if (normal.lengthSq() < .01) normal.copy(forward(a.yaw));
-      normal.normalize();
-      const shoveA = normal.clone().multiplyScalar(relative * .32), shoveB = shoveA.clone().negate();
-      a.damage(relative * .2); b.damage(relative * .2);
-      this.traffic.impact(a, shoveA, 0); this.traffic.impact(b, shoveB, 0);
-      this.pursuit.impact(a, shoveA, 0); this.pursuit.impact(b, shoveB, 0);
-      for (const [c, shove] of [[a, shoveA], [b, shoveB]] as const) {
-        if (this.parked.includes(c) || this.claimed.includes(c)) c.velocity.copy(shove);
-      }
-      const p = a.position.clone().lerp(b.position, .5);
-      this.startle(p);
-      if (p.distanceTo(player) < 14) this.impact(p, relative);
-      this.npcImpactDelay = .45; return;
-    }
+    return strength;
   }
   update(rawDt: number, player: THREE.Vector3, playerCar?: Vehicle) {
     const dt = Math.min(.05, Math.max(0, rawDt));
-    this.time += dt; this.impactDelay = Math.max(0, this.impactDelay - dt);
-    this.npcImpactDelay = Math.max(0, this.npcImpactDelay - dt);
+    this.time += dt;
     for (let i = this.claimed.length - 1; i >= 0; i--) {
       const c = this.claimed[i];
       if (!c.occupied && c.position.distanceTo(player) > 165) { this.fleet.release(c); this.claimed.splice(i, 1); }
@@ -148,10 +122,11 @@ export class Crowd {
     this.fleet.flash(this.time);
     this.pursuit.update(dt, player, playerCar, this.vehicles);
     this.traffic.update(dt, player, playerCar, this.vehicles);
-    if (this.npcImpactDelay === 0) this.npcCollisions(player, playerCar);
-    this.pedestrians.update(dt, this.vehicles, playerCar, p => {
-      this.crime(15, p); this.impact(p, Math.abs(playerCar?.speed ?? 8));
-    });
+    this.carCollisions(player, playerCar);
+    this.pedestrians.update(dt, this.vehicles, playerCar, (p, speed, byPlayer) => {
+      if (byPlayer) this.crime(15, p);
+      if (p.distanceTo(player) < 22) this.impact(p, speed, 'body');
+    }, player);
   }
   raycast(origin: THREE.Vector3, direction: THREE.Vector3, max: number, playerCar?: Vehicle): HitTarget | undefined {
     const ray = new THREE.Ray(origin, direction), hit = new THREE.Vector3();

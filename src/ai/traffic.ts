@@ -59,6 +59,7 @@ export class Traffic {
       if (!spawn) break;
       const car = this.fleet.acquire(spawn.p, spawn.yaw);
       if (!car) break;
+      car.aiDriver = true;
       this.agents.push({ car, from: spawn.from, to: spawn.to,
         next: this.graph.chooseTurn(spawn.from, spawn.to, this.random),
         speed: 7, targetSpeed: 8, decision: 0, shove: new THREE.Vector3(), impactDelay: 0 });

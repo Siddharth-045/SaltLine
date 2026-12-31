@@ -3,6 +3,8 @@ export class Synth {
   private master?: GainNode;
   private engine?: OscillatorNode;
   private engineGain?: GainNode;
+  private crashNoise?: AudioBuffer;
+  private nextCrash = 0;
   private nextNote = 0;
   private step = 0;
   channel = 0;
@@ -36,6 +38,28 @@ export class Synth {
     if (kind === 'enter') this.tone(220, t, .16, .22, 'sine');
     if (kind === 'hit') this.tone(160, t, .14, .23, 'triangle');
     if (kind === 'collect') [0, 4, 9].forEach((n, i) => this.tone(440 * 2 ** (n / 12), t + i * .09, .24, .22, 'sine'));
+  }
+  crash(strength: number, body = false) {
+    if (!this.context || !this.master || !this.enabled) return;
+    const a = this.context, t = a.currentTime;
+    if (t < this.nextCrash) return;
+    this.nextCrash = t + .18;
+    if (!this.crashNoise) {
+      this.crashNoise = a.createBuffer(1, Math.ceil(a.sampleRate * .35), a.sampleRate);
+      const data = this.crashNoise.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    }
+    const power = Math.min(1, Math.max(.12, strength / 22));
+    const noise = a.createBufferSource(), filter = a.createBiquadFilter(), gain = a.createGain();
+    noise.buffer = this.crashNoise; filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(body ? 550 : 1800 + power * 1800, t);
+    filter.frequency.exponentialRampToValueAtTime(180, t + .27);
+    gain.gain.setValueAtTime(.001, t); gain.gain.exponentialRampToValueAtTime(.12 + power * .5, t + .008);
+    gain.gain.exponentialRampToValueAtTime(.001, t + .3);
+    noise.connect(filter); filter.connect(gain); gain.connect(this.master);
+    noise.onended = () => { noise.disconnect(); filter.disconnect(); gain.disconnect(); };
+    noise.start(t); noise.stop(t + .31);
+    this.tone(65 + power * 35, t, .18, .15 + power * .22, 'triangle');
   }
   update(driving: boolean, speed: number, paused: boolean) {
     if (!this.context || !this.engine || !this.engineGain) return;

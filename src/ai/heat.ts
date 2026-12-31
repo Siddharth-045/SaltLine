@@ -18,6 +18,10 @@ export class Heat {
   private visible = false;
   private buildings: Solid[];
   constructor(solids: Solid[]) { this.buildings = solids.filter(s => s.kind === 'building'); }
+  clear() {
+    this.value=0; this.stars=0; this.unseen=0; this.state='EVADING';
+    this.sightTimer=0; this.visible=false; this.lastKnown.set(0,0,0);
+  }
   offense(amount: number, position: THREE.Vector3) {
     this.value = Math.min(HEAT_CONFIG.max, this.value + amount);
     this.unseen = 0; this.lastKnown.copy(position); this.refreshStars();

@@ -20,19 +20,19 @@ export class Fleet {
         const geometry = new THREE.BoxGeometry(.43, .09, .23);
         for (const [x, material] of [[-.28, this.red], [.28, this.blue]] as const) {
           const light = new THREE.Mesh(geometry, material);
-          light.position.set(x, 1.87, .05); car.visual.add(light);
+          light.position.set(x, 1.62, .05); car.visual.add(light);
         }
       }
       this.all.push(car);
     }
     car.group.visible = true; car.position.copy(position); car.yaw = yaw; car.health = 100;
-    car.speed = 0; car.velocity.set(0, 0, 0); car.occupied = false; car.steer = 0; car.headlights = true;
+    car.speed = 0; car.velocity.set(0, 0, 0); car.occupied = false; car.aiDriver = police; car.steer = 0; car.headlights = true;
     car.sync(0);
     return car;
   }
   release(car: Vehicle) {
     if (this.available.includes(car)) return;
-    car.group.visible = false; car.occupied = false; this.available.push(car);
+    car.group.visible = false; car.occupied = false; car.aiDriver = false; this.available.push(car);
   }
   flash(time: number) {
     const phase = Math.floor(time * 5) % 2 === 0;

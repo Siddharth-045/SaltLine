@@ -1,39 +1,55 @@
 import * as THREE from 'three';
+import type { Interiors } from './interiors';
+import { createCampaign, CAMPAIGN_TOTAL, type Mission } from './campaign';
+import type { Coast } from './coast';
 
 export class Caches {
-  readonly positions = [
-    new THREE.Vector3(-113, 0, -27),
-    new THREE.Vector3(-55, 0, -81),
-    new THREE.Vector3(-113, 0, -139)
-  ];
-  private groups: THREE.Group[] = [];
-  private collected = new Set<number>();
-  constructor(scene: THREE.Scene) {
+  readonly missions: Mission[];
+  readonly total = CAMPAIGN_TOTAL;
+  count = 0;
+  stage = 0;
+  scanProgress = 0;
+  lastReward = 0;
+  private scanning = false;
+  private marker = new THREE.Group();
+  private core: THREE.Mesh;
+  constructor(scene: THREE.Scene, interiors: Interiors, coast?: Coast) {
+    this.missions = createCampaign(interiors,coast);
     const glow = new THREE.MeshStandardMaterial({ color: 0x67f2e6, emissive: 0x35bfb8, emissiveIntensity: 2 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x283c48, metalness: .5, roughness: .4 });
-    const beam = new THREE.MeshBasicMaterial({ color: 0x5ce8de, transparent: true, opacity: .11, depthWrite: false, side: THREE.DoubleSide });
-    for (const p of this.positions) {
-      const g = new THREE.Group(); g.position.copy(p); scene.add(g); this.groups.push(g);
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(.85, .95, .14, 12), dark); base.position.y = .08; g.add(base);
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(.72, .045, 6, 24), glow);
-      ring.rotation.x = Math.PI / 2; ring.position.y = .17; g.add(ring);
-      const core = new THREE.Mesh(new THREE.OctahedronGeometry(.36), glow); core.position.y = 1.18; core.name = 'core'; g.add(core);
-      const column = new THREE.Mesh(new THREE.CylinderGeometry(.06, .4, 4.5, 12, 1, true), beam);
-      column.position.y = 2.25; g.add(column);
-    }
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(.32,.035,6,20), glow);
+    halo.rotation.x = Math.PI/2; halo.position.y = 1.55; this.marker.add(halo);
+    this.core = new THREE.Mesh(new THREE.OctahedronGeometry(.15), glow);
+    this.core.position.y = 1.82; this.marker.add(this.core); scene.add(this.marker); this.syncMarker();
   }
-  update(dt: number, time: number, player: THREE.Vector3) {
-    let count = 0;
-    this.groups.forEach((g, i) => {
-      if (this.collected.has(i)) return;
-      const core = g.getObjectByName('core')!;
-      core.rotation.y += dt * 1.5; core.position.y = 1.2 + Math.sin(time * 2 + i) * .15;
-      if (this.positions[i].distanceTo(new THREE.Vector3(player.x, 0, player.z)) < 2.1) {
-        this.collected.add(i); g.visible = false; count++;
-      }
-    });
-    return count;
+  get current() { return this.missions[this.count]; }
+  get stop() { return this.current?.stops[this.stage]; }
+  get next() { return this.stop?.position; }
+  get nextEntrance() { return this.stop?.entrance; }
+  get complete() { return this.count >= this.total; }
+  private syncMarker() {
+    this.marker.visible = !!this.next;
+    if (this.next) this.marker.position.copy(this.next);
   }
-  get count() { return this.collected.size; }
-  get next() { return this.positions.find((_, i) => !this.collected.has(i)); }
+  restore(count: number, stage: number) {
+    this.count = Math.max(0, Math.min(this.total, Math.floor(Number.isFinite(count) ? count : 0)));
+    this.stage = this.current ? Math.max(0, Math.min(this.current.stops.length-1, Math.floor(Number.isFinite(stage) ? stage : 0))) : 0;
+    this.scanning = false; this.scanProgress = 0; this.syncMarker();
+  }
+  private advance(): 1 | 2 {
+    this.scanning = false; this.scanProgress = 0;
+    if (this.stage + 1 < this.current.stops.length) { this.stage++; this.syncMarker(); return 1; }
+    this.lastReward = this.current.reward; this.count++; this.stage = 0; this.syncMarker(); return 2;
+  }
+  interact(p: THREE.Vector3): 0 | 1 | 2 {
+    if (!this.stop || this.stop.position.distanceTo(p) >= 2.4) return 0;
+    if (this.stop.seconds) { this.scanning = true; return 0; }
+    return this.advance();
+  }
+  update(dt: number, time: number, p: THREE.Vector3, onFoot: boolean): 0 | 1 | 2 {
+    this.core.rotation.y += dt*1.5; this.core.position.y = 1.82 + Math.sin(time*2)*.08;
+    if (!this.scanning || !this.stop) return 0;
+    if (!onFoot || this.stop.position.distanceTo(p) >= 2.4) { this.scanning = false; this.scanProgress = 0; return 0; }
+    this.scanProgress += dt;
+    return this.scanProgress >= this.stop.seconds ? this.advance() : 0;
+  }
 }

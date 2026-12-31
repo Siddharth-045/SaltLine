@@ -3,14 +3,20 @@ import { Crowd } from '../ai/crowd';
 import { raySolidDistance, type Solid } from '../engine/math';
 import { Player } from './controller';
 import type { Vehicle } from '../vehicles/vehicle';
+import { PULSE_STYLES } from './pulseStyles';
 
 interface Effect { object: THREE.Object3D; life: number; max: number; velocity?: THREE.Vector3 }
 export class PulseSystem {
   private effects: Effect[] = [];
   private lineGeometry = new THREE.CylinderGeometry(.018, .035, 1, 6);
   private sparkGeometry = new THREE.SphereGeometry(.045, 5, 4);
-  private glow = new THREE.MeshBasicMaterial({ color: 0x7ff5ff, transparent: true, opacity: .9 });
-  private spark = new THREE.MeshBasicMaterial({ color: 0xffcf78 });
+  private ringGeometry = new THREE.TorusGeometry(.19, .018, 6, 18);
+  private crossGeometry = new THREE.OctahedronGeometry(.18);
+  private materials = PULSE_STYLES.map(style => ({
+    beam: new THREE.MeshBasicMaterial({ color: style.beam, transparent: true, opacity: .9 }),
+    spark: new THREE.MeshBasicMaterial({ color: style.spark }),
+    mark: new THREE.MeshBasicMaterial({ color: style.beam, transparent: true, opacity: .75 })
+  }));
   constructor(private scene: THREE.Scene) {}
   fire(view: { position: THREE.Vector3; look: THREE.Vector3 }, player: Player, crowd: Crowd, solids: Solid[], car?: Vehicle) {
     if (player.fireCooldown > 0 || player.reloading > 0 || player.ammo <= 0) return false;
@@ -23,14 +29,19 @@ export class PulseSystem {
     const start = player.position.clone().add(new THREE.Vector3(0, 1.34, 0));
     if (car) start.copy(car.position).add(new THREE.Vector3(0, 1.3, 0));
     const delta = end.clone().sub(start), length = delta.length();
-    const line = new THREE.Mesh(this.lineGeometry, this.glow);
+    const style = PULSE_STYLES[player.pulseStyle] ?? PULSE_STYLES[0];
+    const palette = this.materials[player.pulseStyle] ?? this.materials[0];
+    const line = new THREE.Mesh(this.lineGeometry, palette.beam);
     line.position.copy(start).addScaledVector(delta, .5);
     line.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
     line.scale.y = length; this.scene.add(line);
     this.effects.push({ object: line, life: .095, max: .095 });
     if (distance < 64) {
+      const mark = new THREE.Mesh(style.shape === 'ring' ? this.ringGeometry : this.crossGeometry, palette.mark);
+      mark.position.copy(end); mark.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1), ray.direction);
+      this.scene.add(mark); this.effects.push({ object: mark, life: .16, max: .16 });
       for (let i = 0; i < 7; i++) {
-        const s = new THREE.Mesh(this.sparkGeometry, this.spark);
+        const s = new THREE.Mesh(this.sparkGeometry, palette.spark);
         s.position.copy(end); this.scene.add(s);
         this.effects.push({ object: s, life: .35, max: .35,
           velocity: new THREE.Vector3((Math.random() - .5) * 5, Math.random() * 4, (Math.random() - .5) * 5) });

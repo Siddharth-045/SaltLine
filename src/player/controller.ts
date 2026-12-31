@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import { Input } from '../engine/input';
 import { approach, clamp, forward, right, moveBody, raySolidDistance, type Solid } from '../engine/math';
 import { ActorModel } from './actor';
+import type { Coast } from '../world/coast';
+import { PULSE_STYLES } from './pulseStyles';
 
 export class Player {
   position = new THREE.Vector3(-113.3, 0, 30);
   velocity = new THREE.Vector3();
-  yaw = -.16;
-  cameraYaw = -.16;
+  yaw = -.42;
+  cameraYaw = -.42;
   pitch = .02;
   health = 100;
   cash = 1250;
@@ -17,6 +19,7 @@ export class Player {
   reloading = 0;
   fireCooldown = 0;
   lastHit = 0;
+  pulseStyle = 0;
   model = new ActorModel();
   private vertical = 0;
   private grounded = true;
@@ -25,7 +28,12 @@ export class Player {
   private cameraDistance = 6.4;
   private coverNormal = new THREE.Vector3();
   constructor(scene: THREE.Scene) { scene.add(this.model.group); }
-  update(dt: number, input: Input, solids: Solid[]) {
+  relocate(position: THREE.Vector3, yaw = 0) {
+    this.position.copy(position); this.yaw=this.cameraYaw=yaw; this.pitch=.02;
+    this.velocity.set(0,0,0); this.vertical=0; this.grounded=true; this.speed=0;
+    this.cover=false; this.model.group.visible=true; this.syncModel();
+  }
+  update(dt: number, input: Input, solids: Solid[], coast?: Coast) {
     const [mx, my] = input.takeMouse();
     this.cameraYaw += mx * .0022;
     this.pitch = clamp(this.pitch - my * .0022, -.85, .65);
@@ -38,6 +46,7 @@ export class Player {
       }
     }
     if (this.cover && !this.nearestCover(solids)) this.cover = false;
+    for (let i=0; i<PULSE_STYLES.length; i++) if (input.consume(`Digit${i+1}`)) this.pulseStyle = i;
     if (input.consume('KeyR') && !this.reloading && this.ammo < 12 && this.reserve > 0) this.reloading = 1.45;
     const wasReloading = this.reloading > 0;
     this.reloading = Math.max(0, this.reloading - dt);
@@ -57,12 +66,19 @@ export class Player {
     const targetSpeed = this.cover ? 1.6 : input.aiming ? 2.5 : sprint ? 7.2 : 4.2;
     this.speed = approach(this.speed, moving ? targetSpeed : 0, 12, dt);
     this.velocity.copy(dir).multiplyScalar(this.speed);
+    const previous = this.position.clone();
     moveBody(this.position, this.velocity.x * dt, this.velocity.z * dt, .34, 1.8, solids);
-    this.position.x = clamp(this.position.x, -185, 184);
+    this.position.x = clamp(this.position.x, coast ? -550 : -185, 184);
     this.position.z = clamp(this.position.z, -241, 241);
+    if (coast && !coast.canWalk(this.position.x, this.position.z)) {
+      this.position.x = previous.x; this.position.z = previous.z;
+    }
+    const ground = coast?.heightAt(this.position.x, this.position.z) ?? 0;
+    if (this.grounded && this.position.y - ground < .3) this.position.y = ground;
     if (input.consume('Space') && this.grounded && !this.cover) { this.vertical = 5.4; this.grounded = false; }
     this.vertical -= 15 * dt; this.position.y += this.vertical * dt;
-    if (this.position.y <= 0) { this.position.y = 0; this.vertical = 0; this.grounded = true; }
+    if (this.position.y <= ground) { this.position.y = ground; this.vertical = 0; this.grounded = true; }
+    else if (this.position.y > ground + .06) this.grounded = false;
     if (input.aiming || input.firing) this.yaw = this.cameraYaw;
     else if (this.cover) this.yaw = Math.atan2(-this.coverNormal.x, this.coverNormal.z);
     else if (moving) {
