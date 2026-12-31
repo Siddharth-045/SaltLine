@@ -15,6 +15,7 @@ import { Hud } from './hud/hud';
 import { CityMap } from './hud/cityMap';
 import { CheatConsole } from './hud/cheats';
 import { StoryDialog } from './hud/storyDialog';
+import { StartScreen } from './hud/startScreen';
 import { OPENING, type StoryLine } from './world/story';
 import { StoryProps } from './world/storyProps';
 import { SaveStore } from './engine/save';
@@ -22,6 +23,7 @@ import { PULSE_STYLES } from './player/pulseStyles';
 import { RouteDebug } from './world/routeDebug';
 import { ImpactFx } from './world/impactFx';
 import { Siren } from './audio/siren';
+import { Voices } from './audio/voices';
 import type { Vehicle } from './vehicles/vehicle';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -45,18 +47,29 @@ const caches = new Caches(scene, city.interiors, coast);
 const storyProps = new StoryProps(scene, city.interiors);
 const pulses = new PulseSystem(scene);
 const synth = new Synth();
+const voices = new Voices();
 const input = new Input(renderer.domElement);
 const hud = new Hud(app);
 hud.notify('Harbor Residence · Your home and respawn location. Press M for the map.');
 const cityMap = new CityMap(hud.root, city.interiors, coast, caches);
 const cheats = new CheatConsole(hud.root);
 const story = new StoryDialog(hud.root);
+const startScreen = new StartScreen(hud.root);
 const store = new SaveStore({ getItem: key => window.localStorage.getItem(key), setItem: (key,value) => window.localStorage.setItem(key,value) });
+voices.onBark = (speaker, text) => hud.showBark(speaker, text);
+voices.onPulse = freq => synth.voiceBlip(freq);
+crowd.traffic.onHonk = (pos, urgent) => {
+  const dist = pos.distanceTo(player.position);
+  if (dist > 34) return;
+  synth.horn(.18, Math.max(.2, 1 - dist / 34));
+  if (urgent && dist < 18 && !storyOpen && !startScreen.visible) voices.bark('driver', time);
+};
 let car: Vehicle | undefined;
 let boat: Boat | undefined;
-let paused = false, mapOpen = false, cheatOpen = false, storyOpen = false, storyReturnLock = false, storySeen = false,
-  mapReturnLock = false, cheatReturnLock = false, debug = false, time = 0, accumulator = 0;
+let started = false, paused = false, mapOpen = false, cheatOpen = false, storyOpen = false, storyReturnLock = false, storySeen = false,
+  mapReturnLock = false, cheatReturnLock = false, debug = false, time = 0, introTime = 0, accumulator = 0;
 let pendingStory: StoryLine[] = [], resetting = false;
+let lastPursuitState = '';
 let cameraFree = 0, hurtCooldown = 0, skidTimer = 0, dustTimer = 0;
 let arrestTimer = 0, saveTimer = 0;
 const lastSafe = homeSpawn.clone();
@@ -99,9 +112,23 @@ function showStory(lines: StoryLine[]) {
   pendingStory=lines; accumulator=0; input.clear(); input.takeMouse(); story.show(lines); saveGame();
   if (document.pointerLockElement) document.exitPointerLock();
 }
-story.onClose=()=>{
-  storyOpen=false; storySeen=true; pendingStory=[]; input.clear(); saveGame();
-  if (storyReturnLock) { const lock=renderer.domElement.requestPointerLock(); if (lock && typeof lock.catch==='function') lock.catch(()=>{}); }
+story.onLine = l => {
+  voices.speak(l.speaker, l.text, true);
+};
+story.onClose = () => {
+  voices.stop();
+  storyOpen = false; storySeen = true; pendingStory = []; input.clear(); saveGame();
+  if (storyReturnLock) { const lock = renderer.domElement.requestPointerLock(); if (lock && typeof lock.catch === 'function') lock.catch(() => {}); }
+};
+startScreen.onPlay = () => {
+  started = true;
+  synth.unlock(); siren.unlock(); voices.unlock();
+  if (pendingStory.length) showStory(pendingStory);
+  else if (!storySeen) showStory([...OPENING, ...(caches.count === 0 ? caches.current.intro ?? [] : [])]);
+  else {
+    const lock = renderer.domElement.requestPointerLock();
+    if (lock && typeof lock.catch === 'function') lock.catch(() => {});
+  }
 };
 function missionResult(result: 0 | 1 | 2) {
   if (!result) return;
@@ -170,8 +197,17 @@ hud.onNewGame = () => {
   else { resetting=false; hud.notify('Local storage unavailable.'); }
 };
 hud.onAudio = () => { synth.enabled = !synth.enabled; hud.setAudio(synth.enabled); synth.unlock(); };
+hud.onVoices = () => {
+  voices.enabled = !voices.enabled;
+  if (!voices.enabled) voices.stop();
+  hud.setVoices(voices.enabled);
+};
 window.addEventListener('keydown', e => {
-  synth.unlock(); siren.unlock();
+  synth.unlock(); siren.unlock(); voices.unlock();
+  if (!started) {
+    if (!e.repeat && (e.code === 'Enter' || e.code === 'Space')) { e.preventDefault(); startScreen.launch(); }
+    return;
+  }
   if (storyOpen) {
     if (!e.repeat && ['Enter','Space','KeyE'].includes(e.code)) { e.preventDefault(); story.next(); }
     return;
@@ -195,10 +231,10 @@ window.addEventListener('mousedown', () => { synth.unlock(); siren.unlock(); });
 let wasLocked = false;
 document.addEventListener('pointerlockchange', () => {
   const locked = document.pointerLockElement === renderer.domElement;
-  if (wasLocked && !locked && !paused && !mapOpen && !cheatOpen && !storyOpen) setPaused(true);
+  if (wasLocked && !locked && started && !paused && !mapOpen && !cheatOpen && !storyOpen) setPaused(true);
   wasLocked = locked;
 });
-window.addEventListener('blur', () => { if (!paused && !mapOpen && !cheatOpen && !storyOpen) setPaused(true); });
+window.addEventListener('blur', () => { if (started && !paused && !mapOpen && !cheatOpen && !storyOpen) setPaused(true); });
 window.addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
@@ -287,6 +323,10 @@ function simulate(dt: number) {
     player.position.copy(car.position);
     if (input.consume('KeyT')) synth.toggleRadio();
     if (input.consume('KeyH')) car.headlights = !car.headlights;
+    if (input.consume('KeyF')) {
+      synth.horn(.28, 1);
+      if (crowd.startle(car.position) > 0) voices.bark('pedestrian', time);
+    }
     if (skidTimer <= 0 && Math.abs(car.speed) > 7 && (input.down('Space') || Math.abs(car.steer) > .65)) {
       impacts.skid(car.position, car.yaw, car.speed); skidTimer = .045;
     }
@@ -299,15 +339,28 @@ function simulate(dt: number) {
     player.update(dt, input, city.solids, coast);
   }
   if (!car && !boat && input.firing) {
-    if (pulses.fire(player.view(input, city.solids), player, crowd, city.solids)) synth.cue('pulse');
+    if (pulses.fire(player.view(input, city.solids), player, crowd, city.solids)) {
+      synth.cue('pulse');
+      if (crowd.walkers.some(w => w.absent <= 0 && w.position.distanceTo(player.position) < 16))
+        voices.bark('pedestrian', time);
+    }
   }
   crowd.update(dt, player.position, car);
+  if (crowd.heat > 0) {
+    const pState = crowd.heatSystem.state;
+    if (pState !== lastPursuitState) {
+      if (pState === 'CHASE') voices.bark('police_chase', time);
+      else if (pState === 'EVADING' && lastPursuitState === 'CHASE') voices.bark('police_evade', time);
+      lastPursuitState = pState;
+    }
+  } else lastPursuitState = '';
   if (!car && !boat) {
     const before = player.position.clone();
     const impact = crowd.footImpact(player.position);
     if (impact > 0 && hurtCooldown <= 0) {
       player.health = Math.max(0, player.health - impact * 1.5); hurtCooldown = 1.2;
       player.triggerHurt();
+      voices.bark('driver', time);
     }
     if (before.distanceToSquared(player.position) > 0) player.syncModel(0, false, dt);
   }
@@ -361,11 +414,23 @@ function driveCamera(dt: number) {
 
 let previous = performance.now();
 driveCamera(1 / 60);
-if (pendingStory.length) showStory(pendingStory);
-else if (!storySeen) showStory([...OPENING,...(caches.count===0 ? caches.current.intro ?? [] : [])]);
 renderer.setAnimationLoop((now: number) => {
   const dt = clamp((now - previous) / 1000, 0, .1); previous = now;
   if (dt > 0) fps = approach(fps, 1 / dt, 3, dt);
+  if (!started) {
+    introTime += dt;
+    const focus = city.interiors.home.entrance;
+    camera.position.set(
+      focus.x + Math.sin(introTime * .14) * 34 - 16,
+      14 + Math.sin(introTime * .21) * 2.5,
+      focus.z + Math.cos(introTime * .14) * 32 + 16,
+    );
+    camera.lookAt(focus.x, 3.2, focus.z - 6);
+    boats.update(dt); coast.update(dt);
+    atmosphere.update(0, focus);
+    renderer.render(scene, camera);
+    return;
+  }
   // Escape can be delivered while the pointer is unlocked, so clear menu keystrokes while paused.
   if (!paused && !mapOpen && !cheatOpen && !storyOpen) {
     accumulator += dt;

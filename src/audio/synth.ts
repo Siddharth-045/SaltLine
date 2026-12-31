@@ -5,6 +5,7 @@ export class Synth {
   private engineGain?: GainNode;
   private crashNoise?: AudioBuffer;
   private nextCrash = 0;
+  private nextHorn = 0;
   private nextNote = 0;
   private step = 0;
   channel = 0;
@@ -38,6 +39,20 @@ export class Synth {
     if (kind === 'enter') this.tone(220, t, .16, .22, 'sine');
     if (kind === 'hit') this.tone(160, t, .14, .23, 'triangle');
     if (kind === 'collect') [0, 4, 9].forEach((n, i) => this.tone(440 * 2 ** (n / 12), t + i * .09, .24, .22, 'sine'));
+  }
+  voiceBlip(freq = 280) {
+    if (!this.context || !this.enabled) return;
+    const t = this.context.currentTime;
+    this.tone(freq, t, .055, .05, 'sine');
+  }
+  horn(volume = .22, distanceFactor = 1) {
+    if (!this.context || !this.enabled) return;
+    const t = this.context.currentTime;
+    if (t < this.nextHorn) return;
+    this.nextHorn = t + .45;
+    const v = Math.max(.03, volume * distanceFactor);
+    this.tone(392, t, .24, v, 'sawtooth');
+    this.tone(493.88, t, .24, v * .85, 'sawtooth');
   }
   crash(strength: number, body = false) {
     if (!this.context || !this.master || !this.enabled) return;

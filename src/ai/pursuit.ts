@@ -8,7 +8,7 @@ import { aheadSpeed, moveAgent } from './traffic';
 
 export interface Patrol {
   car: Vehicle; slot: number; route: THREE.Vector3[]; index: number; replan: number;
-  speed: number; shove: THREE.Vector3; impactDelay: number;
+  speed: number; stuckTime: number; reverseTime: number; shove: THREE.Vector3; impactDelay: number;
 }
 export class Pursuit {
   readonly units: Patrol[] = [];
@@ -24,7 +24,7 @@ export class Pursuit {
       const car = this.fleet.acquire(p, Math.atan2(player.x - p.x, -(player.z - p.z)), true);
       if (!car) return false;
       const slot = Array.from({ length: 5 }, (_, i) => i).find(i => !this.units.some(u => u.slot === i)) ?? 0;
-      this.units.push({ car, slot, route: [], index: 0, replan: 0, speed: 0, shove: new THREE.Vector3(), impactDelay: 0 });
+      this.units.push({ car, slot, route: [], index: 0, replan: 0, speed: 0, stuckTime: 0, reverseTime: 0, shove: new THREE.Vector3(), impactDelay: 0 });
       return true;
     }
     return false;
@@ -41,6 +41,13 @@ export class Pursuit {
     for (const u of this.units) {
       u.impactDelay = Math.max(0, u.impactDelay - dt);
       u.shove.multiplyScalar(Math.exp(-4 * dt));
+      if (u.reverseTime > 0) {
+        u.reverseTime -= dt;
+        u.car.steer = THREE.MathUtils.lerp(u.car.steer, u.slot % 2 ? .9 : -.9, Math.min(1, dt * 8));
+        u.car.yaw += dt * (u.slot % 2 ? -1.1 : 1.1);
+        u.speed = moveAgent(u.car, -3.2, dt, this.solids, u.shove);
+        continue;
+      }
       u.replan -= dt;
       const known = this.heat.lastKnown;
       const stars = this.heat.stars;
@@ -65,6 +72,7 @@ export class Pursuit {
       const delta = waypoint.clone().sub(u.car.position);
       const turn = angleDelta(u.car.yaw, Math.atan2(delta.x, -delta.z));
       const rate = stars === 3 ? 2.35 : 1.8;
+      u.car.steer = THREE.MathUtils.lerp(u.car.steer, clamp(turn * 1.6, -1, 1), Math.min(1, dt * 8));
       u.car.yaw += clamp(turn, -dt * rate, dt * rate);
       let targetSpeed = [0, 11, 17, 21][stars] - Math.min(8, Math.abs(turn) * 4);
       if (this.heat.state === 'EVADING' && u.car.position.distanceTo(waypoint) < 8) targetSpeed = 0;
@@ -73,8 +81,11 @@ export class Pursuit {
       targetSpeed = Math.min(targetSpeed, aheadSpeed(u.car, obstacles, player, playerCar ?? u.car));
       u.speed += clamp(targetSpeed - u.speed, -dt * 12, dt * (stars >= 2 ? 8 : 5));
       u.speed = moveAgent(u.car, Math.max(0, u.speed), dt, this.solids, u.shove);
-      // Keep forward vector computation tied to the vehicle's current heading.
-      if (u.speed === 0 && delta.lengthSq() > 4) u.car.velocity.set(0, 0, 0);
+      if (u.speed === 0 && delta.lengthSq() > 4) {
+        u.car.velocity.set(0, 0, 0);
+        u.stuckTime += dt;
+        if (u.stuckTime > 1.25) { u.stuckTime = 0; u.reverseTime = .7; u.replan = 0; }
+      } else u.stuckTime = Math.max(0, u.stuckTime - dt * .5);
     }
   }
   claim(car: Vehicle) {

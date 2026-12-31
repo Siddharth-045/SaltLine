@@ -10,7 +10,7 @@ import { PULSE_STYLES } from '../player/pulseStyles';
 
 const star = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8-6.2-3.2-6.2 3.2 1.2-6.8-5-4.9 6.9-1z"/></svg>';
 const sun = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17h18M6 14a6 6 0 0 1 12 0M12 2v3M3.5 6l2.2 2.2M20.5 6l-2.2 2.2M2 12h2M20 12h2"/></svg>';
-const logo = '<svg viewBox="0 0 42 42" aria-hidden="true"><path d="M3 25 20 5h18L21 25H3Zm0 10 8-9h19l-8 9H3Z" fill="currentColor"/><path d="m25 35 12-14" stroke="currentColor" stroke-width="2"/></svg>';
+const logo = '<img src="/assets/aistudio/image_a23a73f6.png" alt="Saltline" class="brand-logo" />';
 export interface HudState {
   player: Player; car?: Vehicle; boat?: Boat; boats: Boats; coast: Coast; crowd: Crowd; caches: Caches; hours: number;
   interiors: Interiors;
@@ -22,10 +22,12 @@ export class Hud {
   private radar: HTMLCanvasElement;
   private nodes = new Map<string, HTMLElement>();
   private noticeTimer = 0;
+  private barkTimer = 0;
   onResume = () => {};
   onRestart = () => {};
   onNewGame = () => {};
   onAudio = () => {};
+  onVoices = () => {};
   constructor(parent: HTMLElement) {
     this.root = document.createElement('div'); this.root.className = 'hud';
     this.root.innerHTML = `
@@ -36,7 +38,7 @@ export class Hud {
         <div class="progress"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><span id="progress-text">0 / 105</span></div>
       </section>
       <div class="reticle" id="reticle"><i></i><b></b></div>
-      <div class="coast-hint" id="coast-hint"></div><div class="notice" id="notice" hidden></div>
+      <div class="coast-hint" id="coast-hint"></div><div class="bark" id="bark" hidden></div><div class="notice" id="notice" hidden></div>
       <div class="arrest-hint" id="arrest-hint" hidden></div>
       <div class="waypoint" id="waypoint"><span>◇</span><strong id="waypoint-distance"></strong></div>
       <section class="radar-wrap"><div class="radar-heading"><span><i></i> RADAR</span><small>LOCAL GRID</small></div>
@@ -57,10 +59,10 @@ export class Hud {
         <span>Move</span><b>W A S D</b><span>Look</span><b>Mouse</b><span>Sprint / jump</span><b>Shift / Space</b>
         <span>Aim / pulse</span><b>RMB / LMB</b><span>Cover stance / reload</span><b>Q / R</b>
         <span>Enter / exit car or boat</span><b>E</b><span>Handbrake / radio</span><b>Space / T</b>
-        <span>Headlights / debug routes</span><b>H / F3</b><span>Cycle time of day</span><b>C</b>
+        <span>Headlights / horn</span><b>H / F</b><span>Debug routes / time</span><b>F3 / C</b>
         <span>City map</span><b>M</b><span>Pulse color style</span><b>1 – 5</b><span>Cheats after 100%</span><b>` + '`' + `</b></div>
         <button id="resume">Resume session <span>→</span></button>
-        <div class="pause-actions"><button id="audio-toggle">Audio on</button><button id="restart">Reload save</button><button id="new-game">New story</button></div>
+        <div class="pause-actions"><button id="audio-toggle">Audio on</button><button id="voice-toggle">Voices on</button><button id="restart">Reload save</button><button id="new-game">New story</button></div>
       </section></div>`;
     parent.append(this.root);
     this.radar = this.root.querySelector('#radar')!;
@@ -69,13 +71,22 @@ export class Hud {
     this.node('restart').onclick = () => this.onRestart();
     this.node('new-game').onclick = () => this.onNewGame();
     this.node('audio-toggle').onclick = () => this.onAudio();
+    this.node('voice-toggle').onclick = () => this.onVoices();
   }
   private node(id: string) { return this.nodes.get(id)!; }
   setAudio(enabled: boolean) { this.node('audio-toggle').textContent = enabled ? 'Audio on' : 'Audio off'; }
+  setVoices(enabled: boolean) { this.node('voice-toggle').textContent = enabled ? 'Voices on' : 'Voices off'; }
   notify(message: string) {
     const el = this.node('notice'); el.textContent = message; el.hidden = false;
     window.clearTimeout(this.noticeTimer);
     this.noticeTimer = window.setTimeout(() => { el.hidden = true; }, 2800);
+  }
+  showBark(speaker: string, text: string) {
+    const el = this.node('bark');
+    el.innerHTML = `<strong>${speaker}</strong> ${text}`;
+    el.hidden = false;
+    window.clearTimeout(this.barkTimer);
+    this.barkTimer = window.setTimeout(() => { el.hidden = true; }, 2600);
   }
   update(s: HudState) {
     const { player: p, car, boat, crowd, caches } = s;
