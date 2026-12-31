@@ -36,6 +36,7 @@ h1, h2, p { margin: 0; }
 .reticle b { position: absolute; left: 10px; top: 10px; width: 2px; height: 2px; background: currentColor; }
 .reticle.hit { color: #ffbd7d; transform: translate(-50%,-50%) rotate(45deg) scale(1.3); }
 .waypoint { position: absolute; transform: translate(-50%,-100%); flex-direction: column; align-items: center; color: var(--mint); display: none; filter: drop-shadow(0 2px 4px #12333e); }
+.pin-waypoint { color: #ffd470; }
 .waypoint span { font-size: 29px; line-height: 1; }
 .waypoint strong { font-size: 10px; letter-spacing: .09em; }
 .coast-hint { display: none; position: absolute; top: 31px; left: 50%; transform: translateX(-50%); color: #b8e4df;
@@ -108,9 +109,12 @@ button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
 .map-view canvas { display: block; width: 100%; height: min(57vh, 520px); touch-action: none; cursor: grab; }
 .map-view canvas:active { cursor: grabbing; }
 .map-card footer { margin-top: 12px; flex-wrap: wrap; }
-.map-legend { font-size: 11px; color: #a8e9d9; }
-.map-legend span:last-child { color: #ffc087; }
+.map-legend { font-size: 11px; color: #a8e9d9; flex-wrap: wrap; }
+.map-legend span:last-child { color: #5cf5e0; }
+.map-legend .legend-pin { color: #ffd470; }
+.map-legend .legend-car { color: #5cf5e0; }
 .map-card button { color: #d7e9e5; background: #28424b; border: 1px solid #80a7a85c; padding: 7px 11px; }
+.map-card button:disabled { opacity: .45; cursor: not-allowed; }
 .map-tools b { font-size: 11px; min-width: 40px; text-align: center; }
 .map-help { color: var(--muted); font-size: 10px; margin-top: 10px; }
 .arrest-hint { position: absolute; left: 50%; top: 76px; transform: translateX(-50%); padding: 8px 12px;

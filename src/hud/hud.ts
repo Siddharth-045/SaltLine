@@ -12,8 +12,9 @@ const star = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3.1 6.3
 const sun = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17h18M6 14a6 6 0 0 1 12 0M12 2v3M3.5 6l2.2 2.2M20.5 6l-2.2 2.2M2 12h2M20 12h2"/></svg>';
 const logo = '<img src="/assets/aistudio/image_a23a73f6.png" alt="Saltline" class="brand-logo" />';
 export interface HudState {
-  player: Player; car?: Vehicle; boat?: Boat; boats: Boats; coast: Coast; crowd: Crowd; caches: Caches; hours: number;
+  player: Player; car?: Vehicle; personalCar?: Vehicle; boat?: Boat; boats: Boats; coast: Coast; crowd: Crowd; caches: Caches; hours: number;
   interiors: Interiors;
+  pin?: THREE.Vector3;
   arrestTimer: number;
   paused: boolean; debug: boolean; fps: number; locked: boolean; radio: string; camera: THREE.Camera;
 }
@@ -41,6 +42,7 @@ export class Hud {
       <div class="coast-hint" id="coast-hint"></div><div class="bark" id="bark" hidden></div><div class="notice" id="notice" hidden></div>
       <div class="arrest-hint" id="arrest-hint" hidden></div>
       <div class="waypoint" id="waypoint"><span>◇</span><strong id="waypoint-distance"></strong></div>
+      <div class="waypoint pin-waypoint" id="pin-waypoint"><span>★</span><strong id="pin-distance"></strong></div>
       <section class="radar-wrap"><div class="radar-heading"><span><i></i> RADAR</span><small>LOCAL GRID</small></div>
         <canvas id="radar" width="420" height="340"></canvas><div class="radar-footer"><span>N <b id="heading">000°</b></span><span id="mode">ON FOOT</span></div>
       </section>
@@ -59,8 +61,8 @@ export class Hud {
         <span>Move</span><b>W A S D</b><span>Look</span><b>Mouse</b><span>Sprint / jump</span><b>Shift / Space</b>
         <span>Aim / pulse</span><b>RMB / LMB</b><span>Cover stance / reload</span><b>Q / R</b>
         <span>Enter / exit car or boat</span><b>E</b><span>Handbrake / radio</span><b>Space / T</b>
-        <span>Headlights / horn</span><b>H / F</b><span>Debug routes / time</span><b>F3 / C</b>
-        <span>City map</span><b>M</b><span>Pulse color style</span><b>1 – 5</b><span>Cheats after 100%</span><b>` + '`' + `</b></div>
+        <span>Headlights / horn</span><b>H / F</b><span>Recall personal car</span><b>G</b>
+        <span>City map / pin</span><b>M / Click</b><span>Pulse color style</span><b>1 – 5</b><span>Cheats after 100%</span><b>` + '`' + `</b></div>
         <button id="resume">Resume session <span>→</span></button>
         <div class="pause-actions"><button id="audio-toggle">Audio on</button><button id="voice-toggle">Voices on</button><button id="restart">Reload save</button><button id="new-game">New story</button></div>
       </section></div>`;
@@ -142,7 +144,7 @@ export class Hud {
     this.drawRadar(p.position, p.cameraYaw, crowd, caches, s);
     const waypoint = this.node('waypoint');
     if (caches.next && !s.paused) {
-      const inside=s.interiors.inside(p.position);
+      const inside = s.interiors.inside(p.position);
       const target = inside && inside.entrance.distanceTo(caches.nextEntrance!) < .1 ? caches.next : caches.nextEntrance!;
       const projected = target.clone().add(new THREE.Vector3(0, 3.1, 0)).project(s.camera);
       const dist = target.distanceTo(p.position);
@@ -152,6 +154,16 @@ export class Hud {
       waypoint.style.top = (-projected.y * .5 + .5) * 100 + '%';
       this.node('waypoint-distance').textContent = Math.round(dist) + ' m';
     } else waypoint.style.display = 'none';
+    const pinEl = this.node('pin-waypoint');
+    if (s.pin && !s.paused) {
+      const projected = s.pin.clone().add(new THREE.Vector3(0, 3.4, 0)).project(s.camera);
+      const dist = Math.hypot(s.pin.x - p.position.x, s.pin.z - p.position.z);
+      const visible = projected.z < 1 && projected.z > -1 && Math.abs(projected.x) < .94 && Math.abs(projected.y) < .9;
+      pinEl.style.display = visible ? 'flex' : 'none';
+      pinEl.style.left = (projected.x * .5 + .5) * 100 + '%';
+      pinEl.style.top = (-projected.y * .5 + .5) * 100 + '%';
+      this.node('pin-distance').textContent = Math.round(dist) + ' m';
+    } else pinEl.style.display = 'none';
   }
   private drawRadar(p: THREE.Vector3, yaw: number, crowd: Crowd, caches: Caches, state: HudState) {
     const c = this.radar.getContext('2d')!, w = this.radar.width, h = this.radar.height, scale = 1.45;
@@ -170,13 +182,22 @@ export class Hud {
     c.strokeStyle = '#3d515b'; c.lineWidth = .6;
     for (let x = -116; x < 174; x += 58) for (let z = -232; z < 232; z += 58) c.strokeRect(x + 11, z + 11, 36, 36);
     for (const car of crowd.vehicles) {
+      if (car === state.personalCar) continue;
       c.fillStyle = car.police ? '#fa7081' : '#597480'; c.fillRect(car.position.x - 1, car.position.z - 1, 2, 2);
+    }
+    if (state.personalCar && state.personalCar.health > 0) {
+      c.fillStyle = '#5cf5e0'; c.fillRect(state.personalCar.position.x - 1.8, state.personalCar.position.z - 1.8, 3.6, 3.6);
     }
     if (caches.nextEntrance) {
       c.fillStyle = '#6de7d8'; c.beginPath(); c.arc(caches.nextEntrance.x, caches.nextEntrance.z, 2.7, 0, Math.PI * 2); c.fill();
     }
-    const home=state.interiors.home.entrance;
-    c.fillStyle='#8df7e6'; c.fillRect(home.x-2,home.z-2,4,4);
+    if (state.pin) {
+      c.fillStyle = '#ffd470';
+      c.beginPath(); c.moveTo(state.pin.x, state.pin.z - 3.6); c.lineTo(state.pin.x + 3.2, state.pin.z);
+      c.lineTo(state.pin.x, state.pin.z + 3.6); c.lineTo(state.pin.x - 3.2, state.pin.z); c.closePath(); c.fill();
+    }
+    const home = state.interiors.home.entrance;
+    c.fillStyle = '#8df7e6'; c.fillRect(home.x - 2, home.z - 2, 4, 4);
     c.restore();
     c.strokeStyle = '#54717c55'; c.lineWidth = 1;
     c.beginPath(); c.arc(w / 2, h / 2, 55, 0, Math.PI * 2); c.stroke();

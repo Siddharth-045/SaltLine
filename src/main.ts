@@ -24,7 +24,7 @@ import { RouteDebug } from './world/routeDebug';
 import { ImpactFx } from './world/impactFx';
 import { Siren } from './audio/siren';
 import { Voices } from './audio/voices';
-import type { Vehicle } from './vehicles/vehicle';
+import { Vehicle } from './vehicles/vehicle';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 const renderer = createRenderer();
@@ -50,12 +50,77 @@ const synth = new Synth();
 const voices = new Voices();
 const input = new Input(renderer.domElement);
 const hud = new Hud(app);
-hud.notify('Harbor Residence · Your home and respawn location. Press M for the map.');
+hud.notify('Harbor Residence · Your teal car is parked outside. Press M to map/pin · G to recall.');
 const cityMap = new CityMap(hud.root, city.interiors, coast, caches);
 const cheats = new CheatConsole(hud.root);
 const story = new StoryDialog(hud.root);
 const startScreen = new StartScreen(hud.root);
 const store = new SaveStore({ getItem: key => window.localStorage.getItem(key), setItem: (key,value) => window.localStorage.setItem(key,value) });
+
+// Spawn the player's personal travel supercar neatly outside Harbor Residence.
+function findCarSpot(origin: THREE.Vector3) {
+  for (let dz = 7; dz <= 20; dz += 2) {
+    for (const dx of [0, 4, -4, 8, -8, 12, -12]) {
+      const p = new THREE.Vector3(origin.x + dx, 0, origin.z + dz);
+      if (p.x < -178 || p.x > 178 || Math.abs(p.z) > 235) continue;
+      if (blocked(p, 1.35, 1.6, city.solids)) continue;
+      if (crowd.vehicles.some(v => v !== personalCar && v.position.distanceTo(p) < 5.5)) continue;
+      return p;
+    }
+  }
+  const road = crowd.graph.nearestRoadPoint(origin);
+  return new THREE.Vector3(road.point.x, 0, road.point.z);
+}
+const personalCar: Vehicle = new Vehicle(scene, 0x16a2a8, new THREE.Vector3(0, 0, 0), -Math.PI / 2, false);
+personalCar.position.copy(findCarSpot(city.interiors.home.entrance));
+personalCar.sync(0);
+crowd.parked.push(personalCar);
+cityMap.personalCar = personalCar;
+
+// 3D amber waypoint beacon for custom pins placed on the city map.
+const pinBeacon = new THREE.Group();
+pinBeacon.visible = false;
+const pinBeamMat = new THREE.MeshBasicMaterial({ color: 0xffd470, transparent: true, opacity: .18, depthWrite: false, side: THREE.DoubleSide });
+const pinGlowMat = new THREE.MeshStandardMaterial({ color: 0xffd470, emissive: 0xffb84d, emissiveIntensity: 2.2 });
+const pinBeam = new THREE.Mesh(new THREE.CylinderGeometry(.32, .55, 28, 14, 1, true), pinBeamMat);
+pinBeam.position.y = 14;
+const pinDiamond = new THREE.Mesh(new THREE.OctahedronGeometry(.48), pinGlowMat);
+pinDiamond.position.y = 3.2;
+const pinRing = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.45, 28), new THREE.MeshBasicMaterial({ color: 0xffd470, transparent: true, opacity: .65, depthWrite: false, side: THREE.DoubleSide }));
+pinRing.rotation.x = -Math.PI / 2; pinRing.position.y = .12;
+pinBeacon.add(pinBeam, pinDiamond, pinRing);
+scene.add(pinBeacon);
+cityMap.onPinChange = pin => {
+  pinBeacon.visible = !!pin;
+  if (pin) {
+    pinBeacon.position.set(pin.x, pin.y, pin.z);
+    const dist = Math.round(Math.hypot(pin.x - player.position.x, pin.z - player.position.z));
+    hud.notify(`Waypoint marked · ${dist} m`);
+  } else {
+    hud.notify('Waypoint cleared.');
+  }
+};
+
+function recallPersonalCar() {
+  if (car === personalCar || boat) return;
+  const road = crowd.graph.nearestRoadPoint(player.position).point;
+  let spot = new THREE.Vector3(road.x, 0, road.z);
+  if (blocked(spot, 1.35, 1.6, city.solids) || spot.distanceTo(player.position) > 40) {
+    spot = findCarSpot(player.position);
+  }
+  personalCar.position.copy(spot);
+  personalCar.yaw = player.cameraYaw;
+  personalCar.velocity.set(0, 0, 0);
+  personalCar.speed = 0;
+  personalCar.health = 100;
+  personalCar.steer = 0;
+  personalCar.occupied = false;
+  personalCar.group.visible = true;
+  personalCar.suspensionBounce(1);
+  personalCar.sync(0);
+  synth.cue('collect');
+  hud.notify('Personal car delivered nearby.');
+}
 voices.onBark = (speaker, text) => hud.showBark(speaker, text);
 voices.onPulse = freq => synth.voiceBlip(freq);
 crowd.traffic.onHonk = (pos, urgent) => {
@@ -281,10 +346,16 @@ function enterOrExit() {
       player.cameraYaw = boat.yaw; player.pitch = -.06; cameraFree = 0;
       synth.cue('enter'); return;
     }
-    car = nearest; const occupied = crowd.claim(car); player.model.group.visible = false;
+    car = nearest;
+    const isPersonal = car === personalCar;
+    const occupied = isPersonal ? false : crowd.claim(car);
+    if (isPersonal) car.occupied = true;
+    player.model.group.visible = false;
     car.suspensionBounce(1);
     player.cameraYaw = car.yaw; player.pitch = -.08; cameraFree = 0;
-    crowd.crime(occupied ? 12 : 4, car.position); synth.cue('enter');
+    if (!isPersonal) crowd.crime(occupied ? 12 : 4, car.position);
+    else hud.notify('Your car · Ready to travel (F horn · T radio · H lights)');
+    synth.cue('enter');
   }
 }
 
@@ -293,6 +364,7 @@ function simulate(dt: number) {
   if (input.consume('KeyC')) {
     atmosphere.hours = atmosphere.hours < 12 ? 17.8 : atmosphere.hours < 20 ? 22.5 : 9;
   }
+  if (input.consume('KeyG')) recallPersonalCar();
   enterOrExit();
   hurtCooldown = Math.max(0, hurtCooldown - dt);
   skidTimer -= dt; dustTimer -= dt;
@@ -372,6 +444,16 @@ function simulate(dt: number) {
     if (distance < 12) synth.crash(event.strength, event.kind === 'body');
   }
   impacts.update(dt);
+  if (cityMap.pin) {
+    pinDiamond.rotation.y += dt * 2;
+    pinDiamond.position.y = 3.2 + Math.sin(time * 2.6) * .25;
+    pinRing.scale.setScalar(.95 + Math.sin(time * 3) * .18);
+    if (Math.hypot(cityMap.pin.x - player.position.x, cityMap.pin.z - player.position.z) < 5) {
+      cityMap.setPin(undefined);
+      synth.cue('collect');
+      hud.notify('Waypoint reached.');
+    }
+  }
   missionResult(caches.update(dt, time, player.position, !car && !boat));
   city.interiors.update(player.position, dt, time);
   const surrenderable = !boat && (!car || Math.abs(car.speed)<1) && crowd.heat>0 &&
@@ -452,7 +534,7 @@ renderer.setAnimationLoop((now: number) => {
   hudTimer -= dt;
   if (hudTimer <= 0) {
     cityMap.update(player.position, player.cameraYaw);
-    hud.update({ player, car, boat, boats, coast, crowd, caches, interiors: city.interiors, arrestTimer, hours: atmosphere.hours, paused, debug, fps,
+    hud.update({ player, car, personalCar, boat, boats, coast, crowd, caches, interiors: city.interiors, pin: cityMap.pin, arrestTimer, hours: atmosphere.hours, paused, debug, fps,
       locked: input.locked, radio: synth.station, camera });
     hudTimer = .075;
   }
